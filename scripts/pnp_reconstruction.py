@@ -11,10 +11,15 @@ PnP proximal gradient descent, starting from x_0 = A^T y:
     z_k     = x_k - gamma * A^T (A x_k - y)
     x_{k+1} = D(z_k, sigma)          with sigma = gamma * lambda
 
+With --sigma-net, the fixed sigma = gamma * lambda is replaced at every iteration
+by a per-image estimate sigma_k = SigmaNet(z_k) of the noise level of z_k.
+
 Example
 -------
     python scripts/pnp_reconstruction.py --checkpoint checkpoints/checkpoint_epoch_DRUNetFixNoise01_1495.pth --n-iter 250
     python scripts/pnp_reconstruction.py --checkpoint checkpoints/checkpoint_epoch_DRUNetFixNoise01_1495.pth --n-iter 250 --real
+    python scripts/pnp_reconstruction.py --checkpoint checkpoints/checkpoint_epoch_DRUNetFixNoise01_1495.pth --n-iter 250 \
+        --sigma-net checkpoints/sigma_net/best.pth
 """
 
 import argparse
@@ -33,6 +38,7 @@ sys.path.insert(0, str(ROOT))
 from utils import load_pairs, normalize_batch   
 from models.drunet import load_drunet                
 from utils import operator_norm_sq                   
+from models.noise_estimator import load_sigma_net
 
 
 def parse_args():
@@ -45,6 +51,9 @@ def parse_args():
     p.add_argument("--gamma", type=float, default=10.0, help="step size of the gradient step")
     p.add_argument("--lam", type=float, default=0.01,
                    help="regularization weight; the denoiser receives sigma = gamma * lam")
+    p.add_argument("--sigma-net", default=None,
+                   help="SigmaNet checkpoint; if set, sigma is estimated from z_k at every iteration "
+                        "(per image) instead of using gamma * lam")
     p.add_argument("--blur-sigma", type=float, default=1.5, help="std of the Gaussian blur kernel (pixels)")
     p.add_argument("--down-factor", type=int, default=3, help="downsampling factor")
     p.add_argument("--save-dir", default=None, help="if set, save reconstructions.pt and comparison.png there")
@@ -112,16 +121,32 @@ def main():
     # ----- PnP -----
     denoiser = load_drunet(args.checkpoint, device, freeze=True)
     data_fidelity = dinv.optim.L2()   # f(x) = 1/2 ||A x - y||^2
-    sigma = args.gamma * args.lam
+    if args.sigma_net is not None:
+        sigma_net, _ = load_sigma_net(args.sigma_net, device)
+        sigma_desc = f"sigma estimated by SigmaNet ({args.sigma_net}) at every iteration"
+    else:
+        sigma_net = None
+        sigma = args.gamma * args.lam
+        sigma_desc = f"lambda {args.lam} -> denoiser sigma {sigma:g}"
     print(f"Device: {device} | observations: {mode} {tuple(y.shape)} | {args.n_iter} iterations | "
-          f"gamma {args.gamma}, lambda {args.lam} -> denoiser sigma {sigma:g}")
+          f"gamma {args.gamma}, {sigma_desc}")
 
     start = time.time()
+    sigma_history = []                # (n_iter, N) sigmas estimated by SigmaNet
     xk = physics.A_adjoint(y)         # initialization: back-projection A^T y
     for _ in range(args.n_iter):
         xk = xk - args.gamma * data_fidelity.grad(xk, y, physics)   # data-fidelity step
+        if sigma_net is not None:
+            sigma = sigma_net(xk)                                   # per-image estimate, shape (N,)
+            sigma_history.append(sigma.cpu())
         xk = denoiser(xk, sigma)                                    # prior (denoising) step
     runtime = time.time() - start
+
+    if sigma_history:
+        sigma_history = torch.stack(sigma_history)
+        print(f"SigmaNet sigma (mean over images): first iteration {sigma_history[0].mean():.4f} | "
+              f"last iteration {sigma_history[-1].mean():.4f} | "
+              f"range over all iterations [{sigma_history.min():.4f}, {sigma_history.max():.4f}]")
 
     # ----- Metrics against the Sentinel-2 references -----
     psnr = dinv.metric.PSNR()(xk, x_ref).cpu()
@@ -131,7 +156,13 @@ def main():
     print(f"Mean   : PSNR {psnr.mean():.2f} dB | SSIM {ssim.mean():.4f} | {runtime:.1f} s for {len(x_ref)} images")
 
     if args.save_dir is not None:
-        save_outputs(args.save_dir, y, xk, x_ref, f"PnP on {mode} observations, {args.n_iter} iterations")
+        title = f"PnP on {mode} observations, {args.n_iter} iterations"
+        if sigma_net is not None:
+            title += ", SigmaNet sigma"
+        save_outputs(args.save_dir, y, xk, x_ref, title)
+        if sigma_net is not None:
+            torch.save(sigma_history, Path(args.save_dir) / "sigma_history.pt")
+            print(f"Saved the per-iteration SigmaNet sigmas (n_iter, N) in {args.save_dir}/sigma_history.pt")
 
 
 if __name__ == "__main__":
