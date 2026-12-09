@@ -75,3 +75,4 @@ measurements/
 *.pth
 *.pt
 *.h5
+results/
