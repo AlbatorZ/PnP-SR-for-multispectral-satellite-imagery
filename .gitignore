@@ -4,6 +4,14 @@ checkpoints/
 #data
 data/
 
+#tests
+tests/
+
+#Server related folders
+logs/ 
+
+slurm_jobs/
+
 # Byte-compiled / optimized / DLL files
 __pycache__/
 *.py[cod]
