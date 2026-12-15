@@ -36,11 +36,13 @@ import deepinv as dinv
 from deepinv.physics import Denoising, GaussianNoise
 from deepinv.loss import FNEJacobianSpectralNorm
 
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from utils import load_pairs, normalize_batch   # noqa: E402
 from models.drunet import build_drunet           # noqa: E402
+from regularisation.regularization import FNEJacobianSpectralNormAcc 
 
 
 def parse_args():
@@ -78,6 +80,7 @@ def parse_args():
     p.add_argument("--debug", action="store_true",
                    help="print per-iteration timings (data / forward / reg / backward) and GPU memory")
     p.add_argument("--log-every", type=int, default=8, help="with --debug: print a line every N iterations")
+    p.add_argument("--accelerate-reg", action="store_true", help="Use accelerated spectral norm gradient computation")
     return p.parse_args()
 
 
@@ -142,7 +145,11 @@ def main():
     # ----- 4. Training -----
     mse_loss = dinv.loss.SupLoss(metric=dinv.metric.MSE())      # training loss
     psnr_metric = dinv.loss.SupLoss(metric=dinv.metric.PSNR())  # monitoring only
-    fne_reg = FNEJacobianSpectralNorm(max_iter=args.fne_max_iter, tol=args.fne_tol, eval_mode=False)
+    if args.accelerate_reg :
+        fne_reg= FNEJacobianSpectralNormAcc(max_iter=args.fne_max_iter, tol=args.fne_tol, eval_mode=False)
+    else:
+        fne_reg = FNEJacobianSpectralNorm(max_iter=args.fne_max_iter, tol=args.fne_tol, eval_mode=False)
+        
     sigma = torch.tensor(args.sigma, device=device)             # noise level given to DRUNet as input
     model.train()
 
